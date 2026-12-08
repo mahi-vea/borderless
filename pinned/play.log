@@ -1,0 +1,15 @@
+[18:58:59] Info: Ready. Choose Server or Client, then press Start.
+[18:59:03] Info: Server started as "mahi-ThinkCentre-neo-50a-27-Gen-5" on port 24820. This computer's addresses: 10.129.152.130, 10.51.16.0
+[19:01:30] Info: Restarting the server with the new layout
+[19:01:30] Info: Server stopped
+[19:01:31] Info: Server started as "mahi-ThinkCentre-neo-50a-27-Gen-5" on port 24820. This computer's addresses: 10.129.152.130, 10.51.16.0
+[02:39:58] Info: New computer "mahi" (10.129.152.175) wants to connect. Check that it shows the code 235 746 and approve it in this window.
+[02:40:02] Info: Paired with "mahi"
+[02:40:02] Info: "mahi" connected securely from 10.129.152.175 (screen 1920×1200)
+[02:44:10] Info: Received "HL-C60_build_specification.pdf" from mahi
+[02:55:23] Info: Borderless is still running in the background. Use its icon by the clock to open it or quit.
+[03:35:50] Warn: "mahi" disconnected (Connection reset by peer (os error 104))
+[03:59:39] Info: "mahi" connected securely from 10.129.152.175 (screen 1920×1200)
+[04:06:23] Warn: "mahi" disconnected (Connection reset by peer (os error 104))
+capture stopped: Connection reset by peer (os error 104)
+X connection to :0 broken (explicit kill or server shutdown).

@@ -1,0 +1,53 @@
+{
+  "revision": 5,
+  "brief": {
+    "question": "Build a desktop app with the core features of the keyboard/mouse sharing program at /usr/bin/barrier (server/client, screen layout, clipboard sharing), plus file transfer between machines, for Windows and Ubuntu.",
+    "purpose": "The person wants a working rebuild with extra features (file transfer) that runs on Windows and Ubuntu.",
+    "targets": [
+      "/usr/bin/barrier"
+    ],
+    "constraints": [
+      "Clean room: nothing inside the original is read",
+      "Rust + eframe/egui in app/",
+      "Only change files inside app/",
+      "--screenshot option required"
+    ],
+    "done_when": "cargo build succeeds for Linux (and a Windows build is attempted), the app shares mouse/keyboard/clipboard between server and client, sends files both ways, and --screenshot saves a non-blank picture."
+  },
+  "plan": [
+    {
+      "title": "Get the build tools ready",
+      "status": "done",
+      "why": "Rust and a Windows cross-linker installed in the home folder"
+    },
+    {
+      "title": "Draw the main window and the screen layout editor",
+      "status": "done",
+      "why": "Server/client, layout grid, settings, log, start/stop"
+    },
+    {
+      "title": "Share the mouse, keyboard and clipboard over the network",
+      "status": "done",
+      "why": "End-to-end test passes with stand-in input; Ubuntu input check passes"
+    },
+    {
+      "title": "Add sending files between computers",
+      "status": "done",
+      "why": "Files and folders both ways, drag-and-drop, progress, cancel"
+    },
+    {
+      "title": "Build for Ubuntu and Windows",
+      "status": "done",
+      "why": "Both programs in the dist folder; Windows one not run on real Windows"
+    },
+    {
+      "title": "Take a picture of the app and compare",
+      "status": "done",
+      "why": "Check passed; no picture of the original to compare against"
+    }
+  ],
+  "hypotheses": [],
+  "findings": [],
+  "handoff": "Round 2 done: background running, start at login, and security.\n- Background: closing the window hides it (if Settings > run_in_background is on), with a tray icon (ksni on Linux, tray-icon on Windows) and a single-instance control port 24822 on localhost; launching again shows the window. `--background` starts hidden (re-hidden for the first 5 frames, because eframe shows windows after the first frame) and starts sharing.\n- Start at login: autostart.rs writes ~/.config/autostart/borderless.desktop or HKCU Run.\n- Security: secure.rs does TLS 1.3 via rustls with ring, mutual certificates, an identity in the config dir with mode 0600, a fingerprint trust list, and a pairing code shown on both sides. The server holds new clients as pending until approved (120 s timeout); the client asks before letting a new server control it.\n- Default port moved to 24820 (discovery 24821), because 24800 clashed with the person's running Barrier; old settings are migrated. Protocol version is now 2.\n- Tests: 10 pass, covering encrypted transfer, pairing approval, decline, and the autostart file.\n- Checked on the desktop with XDG_CONFIG_HOME=/tmp/bl-cfg-test: hidden at start, shown on relaunch, hidden on close.\n- This desktop has no StatusNotifierWatcher, so the tray falls back to relaunch and registers with assume_sni_available.\n- The Windows build cross-compiles (zig at /tmp/zigtool); the tray, registry and hooks are untested on real Windows.",
+  "updated": "2026-11-19T08:53:02Z"
+}

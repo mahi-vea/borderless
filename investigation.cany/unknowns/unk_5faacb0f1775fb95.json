@@ -1,0 +1,14 @@
+{
+  "id": "unk_5faacb0f1775fb95",
+  "revision": 2,
+  "question": "Must the rebuild talk to real copies of the original (wire-protocol compatibility), or only to other copies of the rebuild?",
+  "severity": "medium",
+  "domain": "network",
+  "status": "blocked",
+  "probes": [
+    "Ask the person whether they will mix the original and the rebuild on their machines"
+  ],
+  "evidence_for": [],
+  "evidence_against": [],
+  "resolution": "Decided for the person (they delegated choices): the rebuild uses its own protocol, which also carries files, so every computer must run the rebuild. It does not interoperate with the original. Reopen if the person needs to mix the two."
+}

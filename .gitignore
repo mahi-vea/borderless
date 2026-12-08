@@ -1,0 +1,6 @@
+# Rust build artifacts
+app/target/
+
+# Session/build logs
+agent-session.jsonl
+build-activity.log

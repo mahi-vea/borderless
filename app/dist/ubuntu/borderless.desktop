@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Borderless
+Comment=Share one mouse and keyboard between computers, plus clipboard and file transfer
+Exec=borderless
+Terminal=false
+Categories=Utility;Network;

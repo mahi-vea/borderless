@@ -1,0 +1,14 @@
+{
+  "id": "unk_925ef010fc38ebce",
+  "revision": 3,
+  "question": "Is encrypted traffic (the original's SSL option) required for the person's use?",
+  "severity": "low",
+  "domain": "network",
+  "status": "resolved",
+  "probes": [
+    "Ask the person if they use it on untrusted networks"
+  ],
+  "evidence_for": [],
+  "evidence_against": [],
+  "resolution": "The person asked for more security, so it's now built. All traffic uses TLS 1.3 with a per-computer key. A new computer can only connect after it's approved on both machines with a matching six-digit pairing code, and the trust lists can be managed in Settings. Covered by passing tests for the encrypted round trip, pairing, and declining an unknown computer."
+}
