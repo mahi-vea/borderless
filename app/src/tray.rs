@@ -38,6 +38,14 @@ pub struct Tray {
     toggle: tray_icon::menu::MenuItem,
 }
 
+#[cfg(target_os = "linux")]
+impl Drop for Tray {
+    /// Take the icon away (Windows removes it when the icon itself is dropped).
+    fn drop(&mut self) {
+        let _ = self.handle.shutdown();
+    }
+}
+
 impl Tray {
     /// Change the "Start/Stop sharing" label.
     pub fn set_running(&self, running: bool) {

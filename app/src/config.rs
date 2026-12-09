@@ -143,6 +143,8 @@ pub struct Settings {
     pub run_in_background: bool,
     /// Start (hidden, sharing) when the person logs in.
     pub start_at_login: bool,
+    /// Show the icon by the clock (open / pause sharing / quit).
+    pub show_tray_icon: bool,
     /// Server side: computers allowed to connect.
     pub trusted_clients: Vec<TrustedPeer>,
     /// Client side: servers this computer agreed to be controlled by.
@@ -187,6 +189,7 @@ impl Default for Settings {
             dark_mode: false,
             run_in_background: true,
             start_at_login: false,
+            show_tray_icon: true,
             trusted_clients: Vec::new(),
             trusted_servers: Vec::new(),
             config_version: CONFIG_VERSION,

@@ -48,20 +48,141 @@ enum Picked {
     ReceiveFolder(PathBuf),
 }
 
+/// Keep the changes the running service asked for (new layout, newly paired computers).
+fn apply_updates(settings: &mut Settings, shared: &Shared) {
+    let updates: Vec<Update> = std::mem::take(&mut shared.lock().updates);
+    if updates.is_empty() {
+        return;
+    }
+    for u in updates {
+        match u {
+            Update::Layout(l) => settings.layout = l,
+            Update::TrustClient(p) => {
+                settings.trusted_clients.retain(|t| t.fingerprint != p.fingerprint);
+                settings.trusted_clients.push(p);
+            }
+            Update::TrustServer(p) => {
+                settings.trusted_servers.retain(|t| t.fingerprint != p.fingerprint);
+                settings.trusted_servers.push(p);
+            }
+        }
+    }
+    if let Err(e) = settings.save() {
+        shared.warn(format!("Couldn't save settings: {e}"));
+    }
+}
+
+/// The icon by the clock, if the person wants it.
+fn make_tray(shared: &Shared, tray_tx: &std::sync::mpsc::Sender<TrayCmd>, running: bool) -> Option<Tray> {
+    let wake = shared.clone();
+    match crate::tray::start(tray_tx.clone(), move || wake.repaint(), running) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            eprintln!("tray unavailable: {e}");
+            None
+        }
+    }
+}
+
+/// Listen for later copies of the app, offer the icon by the clock, and keep the login entry
+/// pointing at this program. Shared by the windowed and the background start.
+fn start_helpers(settings: &mut Settings, shared: &Shared, tray_tx: &std::sync::mpsc::Sender<TrayCmd>) -> Option<Tray> {
+    // A second copy of the app asks this one to show itself.
+    let tx = std::sync::Mutex::new(tray_tx.clone());
+    let wake = shared.clone();
+    crate::instance::listen(move || {
+        if let Ok(t) = tx.lock() {
+            let _ = t.send(TrayCmd::Show);
+        }
+        wake.repaint();
+    });
+    let tray = if settings.show_tray_icon { make_tray(shared, tray_tx, false) } else { None };
+    // Keep the login entry pointing at this copy of the app (it may have been moved).
+    if settings.start_at_login {
+        if let Err(e) = crate::autostart::set_enabled(true) {
+            shared.warn(format!("Couldn't update the start-up entry: {e}"));
+        }
+    } else {
+        settings.start_at_login = crate::autostart::is_enabled();
+    }
+    tray
+}
+
+/// Sharing that runs with no window at all (started with --background). The window is only
+/// created when it's wanted, so nothing shows on screen or in the dock until then.
+pub struct Background {
+    settings: Settings,
+    shared: Shared,
+    service: Option<Service>,
+    tray: Option<Tray>,
+    tray_tx: std::sync::mpsc::Sender<TrayCmd>,
+    tray_rx: std::sync::mpsc::Receiver<TrayCmd>,
+}
+
+impl Background {
+    /// Start sharing and wait. Returns the running state when the window should open (opened
+    /// again from the app menu, the icon by the clock, or a computer waiting to be paired),
+    /// or None when the person quits from the icon.
+    pub fn run() -> Option<Background> {
+        let mut settings = Settings::load();
+        let shared = Shared::new();
+        shared.info("Started in the background.");
+        if let Some(w) = crate::platform::environment_warning() {
+            shared.warn(w);
+        }
+        let (tray_tx, tray_rx) = std::sync::mpsc::channel::<TrayCmd>();
+        let tray = start_helpers(&mut settings, &shared, &tray_tx);
+        if let Err(e) = settings.save() {
+            shared.warn(format!("Couldn't save settings: {e}"));
+        }
+        let mut service = Service::start(&settings, &shared);
+        if let Some(t) = &tray {
+            t.set_running(service.is_some());
+        }
+        loop {
+            match tray_rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                Ok(TrayCmd::Show) => break,
+                Ok(TrayCmd::ToggleSharing) => {
+                    if let Some(s) = service.take() {
+                        s.stop();
+                    } else {
+                        service = Service::start(&settings, &shared);
+                    }
+                    if let Some(t) = &tray {
+                        t.set_running(service.is_some());
+                    }
+                }
+                Ok(TrayCmd::Quit) => {
+                    if let Some(s) = service.take() {
+                        s.stop();
+                    }
+                    return None;
+                }
+                Err(_) => {}
+            }
+            apply_updates(&mut settings, &shared);
+            // A pairing request needs the person.
+            if !shared.lock().pairing.is_empty() {
+                break;
+            }
+        }
+        Some(Background { settings, shared, service, tray, tray_tx, tray_rx })
+    }
+}
+
 pub struct App {
     settings: Settings,
     shared: Shared,
     service: Option<Service>,
     send_target: String,
     tray: Option<Tray>,
+    tray_tx: std::sync::mpsc::Sender<TrayCmd>,
     tray_rx: std::sync::mpsc::Receiver<TrayCmd>,
     quitting: bool,
     hidden: bool,
     told_background: bool,
     tray_shows_running: bool,
     my_id: Option<String>,
-    /// Frames left in which to (re)hide a window started with --background.
-    hide_frames: u32,
     server_dialog: Option<ServerDialog>,
     settings_dialog: Option<Settings>,
     about_open: bool,
@@ -77,55 +198,45 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, background: bool) -> Self {
-        let mut settings = Settings::load();
+    /// `background`: true to start sharing with the window hidden; `adopted`: sharing that was
+    /// already running without a window (see [`Background`]), now getting its window.
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        screenshot: Option<PathBuf>,
+        background: bool,
+        adopted: Option<Background>,
+    ) -> Self {
+        let was_running = adopted.is_some();
+        let (settings, shared, service, tray, tray_tx, tray_rx) = match adopted {
+            Some(b) => (b.settings, b.shared, b.service, b.tray, b.tray_tx, b.tray_rx),
+            None => {
+                let mut settings = Settings::load();
+                let shared = Shared::new();
+                shared.info("Ready. Choose Server or Client, then press Start.");
+                if let Some(w) = crate::platform::environment_warning() {
+                    shared.warn(w);
+                }
+                let (tray_tx, tray_rx) = std::sync::mpsc::channel::<TrayCmd>();
+                let tray = if screenshot.is_none() { start_helpers(&mut settings, &shared, &tray_tx) } else { None };
+                (settings, shared, None, tray, tray_tx, tray_rx)
+            }
+        };
         apply_style(&cc.egui_ctx, settings.dark_mode);
-        let shared = Shared::new();
-        *shared.ctx.lock().unwrap() = Some(cc.egui_ctx.clone());
-        shared.info("Ready. Choose Server or Client, then press Start.");
-        if let Some(w) = crate::platform::environment_warning() {
-            shared.warn(w);
-        }
-        let (tray_tx, tray_rx) = std::sync::mpsc::channel::<TrayCmd>();
-        let mut tray = None;
-        if screenshot.is_none() {
-            // A second copy of the app asks this one to show itself.
-            let ctx = cc.egui_ctx.clone();
-            let tx = std::sync::Mutex::new(tray_tx.clone());
-            crate::instance::listen(move || {
-                if let Ok(t) = tx.lock() {
-                    let _ = t.send(TrayCmd::Show);
-                }
-                ctx.request_repaint();
-            });
-            let ctx = cc.egui_ctx.clone();
-            match crate::tray::start(tray_tx, move || ctx.request_repaint(), false) {
-                Ok(t) => tray = Some(t),
-                Err(e) => eprintln!("tray unavailable: {e}"),
-            }
-            // Keep the login entry pointing at this copy of the app (it may have been moved).
-            if settings.start_at_login {
-                if let Err(e) = crate::autostart::set_enabled(true) {
-                    shared.warn(format!("Couldn't update the start-up entry: {e}"));
-                }
-            } else {
-                settings.start_at_login = crate::autostart::is_enabled();
-            }
-        }
+        *shared.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(cc.egui_ctx.clone());
         let my_id = crate::secure::Identity::load_existing().map(|i| crate::secure::short_id(&i.fingerprint));
         let mut app = Self {
             settings,
             shared,
-            service: None,
+            service,
             send_target: String::new(),
             tray,
+            tray_tx,
             tray_rx,
             quitting: false,
             hidden: background,
             told_background: false,
-            tray_shows_running: false,
+            tray_shows_running: was_running,
             my_id,
-            hide_frames: if background { 5 } else { 0 },
             server_dialog: None,
             settings_dialog: None,
             about_open: false,
@@ -154,7 +265,7 @@ impl App {
             }),
             _ => {}
         }
-        if (app.settings.start_on_launch || background) && app.screenshot.is_none() {
+        if !was_running && (app.settings.start_on_launch || background) && app.screenshot.is_none() {
             app.start();
         }
         app
@@ -783,7 +894,11 @@ impl App {
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut s.start_at_login, "Start Borderless when I log in to this computer")
-                    .on_hover_text("Starts hidden, with sharing on, each time you log in. Open it from the icon by the clock.");
+                    .on_hover_text("Starts hidden, with sharing on, each time you log in. Open it from the app menu or the icon by the clock.");
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut s.show_tray_icon, "Show an icon by the clock")
+                    .on_hover_text("Its menu opens Borderless, pauses sharing or quits. Without it, open Borderless from the app menu and quit with File > Quit.");
                 ui.end_row();
             });
             ui.add_space(6.0);
@@ -867,6 +982,10 @@ impl App {
                     }
                 }
             }
+            if s.show_tray_icon != self.settings.show_tray_icon {
+                self.tray = if s.show_tray_icon { make_tray(&self.shared, &self.tray_tx, self.running()) } else { None };
+                self.tray_shows_running = self.running();
+            }
             self.settings = s;
             self.restart_if_running();
             self.shared.info("Settings saved");
@@ -942,7 +1061,6 @@ impl App {
 
     fn show_window(&mut self, ctx: &egui::Context) {
         self.hidden = false;
-        self.hide_frames = 0;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -979,30 +1097,10 @@ impl eframe::App for App {
     /// Runs even while the window is hidden in the background.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Changes the running service asked us to keep.
-        let updates: Vec<Update> = std::mem::take(&mut self.shared.lock().updates);
-        if !updates.is_empty() {
-            for u in updates {
-                match u {
-                    Update::Layout(l) => self.settings.layout = l,
-                    Update::TrustClient(p) => {
-                        self.settings.trusted_clients.retain(|t| t.fingerprint != p.fingerprint);
-                        self.settings.trusted_clients.push(p);
-                    }
-                    Update::TrustServer(p) => {
-                        self.settings.trusted_servers.retain(|t| t.fingerprint != p.fingerprint);
-                        self.settings.trusted_servers.push(p);
-                    }
-                }
-            }
-            if let Err(e) = self.settings.save() {
-                self.shared.warn(format!("Couldn't save settings: {e}"));
-            }
-        }
+        apply_updates(&mut self.settings, &self.shared);
 
-        // Started at login: stay out of the way. The toolkit shows new windows after their
-        // first frame, so hide again for the first few frames.
-        if self.hide_frames > 0 {
-            self.hide_frames -= 1;
+        // Started hidden (Windows): the toolkit shows new windows after their first frame.
+        if self.hidden && ctx.cumulative_frame_nr() < 5 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }

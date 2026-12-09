@@ -110,8 +110,15 @@ pub fn new_injector() -> Result<Box<dyn Injector>, String> {
 }
 
 /// Whether to use the Wayland backend. `BORDERLESS_INPUT=x11` or `=wayland` overrides the guess.
+/// Decided once, at start-up (the window may later be moved to Xwayland, see `main`).
 #[cfg(target_os = "linux")]
 pub fn linux_uses_wayland() -> bool {
+    static DECIDED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DECIDED.get_or_init(decide_wayland)
+}
+
+#[cfg(target_os = "linux")]
+fn decide_wayland() -> bool {
     match std::env::var("BORDERLESS_INPUT").as_deref() {
         Ok("x11") => return false,
         Ok("wayland") => return true,

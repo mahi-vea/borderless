@@ -138,8 +138,26 @@ fn main() -> eframe::Result {
         return Ok(());
     }
 
+    #[cfg(target_os = "linux")]
+    window_via_xwayland();
+
+    // Linux: started in the background, run with no window at all until one is wanted.
+    #[allow(unused_mut)]
+    let mut adopted: Option<ui::Background> = None;
+    #[cfg(target_os = "linux")]
+    if background && screenshot.is_none() {
+        match ui::Background::run() {
+            Some(b) => {
+                adopted = Some(b);
+                background = false;
+            }
+            None => return Ok(()),
+        }
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Borderless")
+        .with_app_id("borderless")
         .with_inner_size([660.0, 800.0])
         .with_min_inner_size([520.0, 560.0])
         .with_drag_and_drop(true)
@@ -162,6 +180,23 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Borderless",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, screenshot, background)))),
+        Box::new(move |cc| Ok(Box::new(ui::App::new(cc, screenshot, background, adopted)))),
     )
+}
+
+/// Wayland doesn't let an app hide its own window, so a "hidden" Borderless would stay on screen
+/// and in the dock. Through Xwayland (present on every Wayland desktop) hiding works, so open the
+/// window there. Mouse and keyboard sharing still use the Wayland portals; this only affects the
+/// window. `BORDERLESS_WINDOW=wayland` keeps a native Wayland window.
+#[cfg(target_os = "linux")]
+fn window_via_xwayland() {
+    // Settle the input backend first: it looks at the session, not at this window choice.
+    let _ = platform::linux_uses_wayland();
+    if std::env::var("BORDERLESS_WINDOW").as_deref() == Ok("wayland") {
+        return;
+    }
+    if std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // Single-threaded here: nothing else is reading the environment yet.
+        std::env::remove_var("WAYLAND_DISPLAY");
+    }
 }

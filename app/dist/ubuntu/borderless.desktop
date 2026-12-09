@@ -5,3 +5,4 @@ Comment=Share one mouse and keyboard between computers, plus clipboard and file 
 Exec=borderless
 Terminal=false
 Categories=Utility;Network;
+StartupWMClass=borderless

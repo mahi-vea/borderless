@@ -28,6 +28,9 @@ Running in the background and at start-up
   * Closing the window keeps Borderless running. Bring it back from its icon by the
     clock, or simply open Borderless again. To stop it completely use File > Quit
     (or Quit in the icon's menu). You can turn this off in Edit > Settings.
+  * Running in the background shows no window and nothing in the dock or taskbar.
+    The icon by the clock can be hidden too: untick "Show an icon by the clock" in
+    Edit > Settings.
   * Tick "Start Borderless when I log in to this computer" in Edit > Settings. From then
     on it starts hidden, with sharing on, every time you log in.
   * Ubuntu: the icon by the clock needs the "Ubuntu AppIndicators" extension (on by
