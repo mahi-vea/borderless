@@ -195,6 +195,25 @@ pub struct App {
     frame_count: u64,
     shot_requested: bool,
     shot_done: Arc<AtomicBool>,
+    /// Width before the window grew to fit a dialog, to go back to afterwards.
+    base_width: f32,
+    grown_for_dialog: bool,
+    fit: FitState,
+}
+
+/// What `fit_window` remembers between frames.
+#[derive(Default)]
+struct FitState {
+    /// Window size last frame.
+    last_size: Vec2,
+    /// Content height the window was last fitted to.
+    last_content: f32,
+    /// Size of the open dialog last fitted to.
+    last_dialog: Option<Vec2>,
+    /// Size we asked for and haven't seen yet.
+    asked: Option<Vec2>,
+    /// When the person last resized the window by hand.
+    dragged_at: f64,
 }
 
 impl App {
@@ -249,6 +268,9 @@ impl App {
             frame_count: 0,
             shot_requested: false,
             shot_done: Arc::new(AtomicBool::new(false)),
+            base_width: 380.0,
+            grown_for_dialog: false,
+            fit: FitState { dragged_at: f64::NEG_INFINITY, ..Default::default() },
         };
         // For checking dialogs in pictures: BORDERLESS_OPEN=configure|settings|about
         match std::env::var("BORDERLESS_OPEN").as_deref() {
@@ -408,329 +430,353 @@ impl App {
         });
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let (state, text, active) = {
+    // ------------------------------------------------------------------ main window
+
+    /// Always visible: whether sharing runs, who is connected, where the mouse is, Start/Stop,
+    /// and (when a computer is connected) sending files. Kept to as few lines as possible.
+    fn status_card(&mut self, ui: &mut egui::Ui) {
+        let (state, text, active, peers) = {
             let g = self.shared.lock();
-            (g.state.unwrap_or(RunState::Stopped), g.status_text.clone(), g.active_screen.clone())
+            (g.state.unwrap_or(RunState::Stopped), g.status_text.clone(), g.active_screen.clone(), g.peers.clone())
         };
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let color = match state {
-                RunState::Stopped => Color32::GRAY,
-                RunState::Starting | RunState::Waiting => WARN_AMBER,
-                RunState::Connected => OK_GREEN,
-            };
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 6.0, color);
-            ui.label(RichText::new(text).strong());
-            if state == RunState::Connected {
-                ui.label(RichText::new("encrypted").small().color(OK_GREEN))
-                    .on_hover_text("Everything sent between the computers is encrypted, and only paired computers can connect.");
-            }
-            if self.settings.mode == Mode::Server && state != RunState::Stopped {
-                if let Some(a) = active {
-                    ui.label(RichText::new(format!("· mouse is on \"{a}\"")).weak());
-                }
-            }
-            ui.with_layout(ULayout::right_to_left(Align::Center), |ui| {
-                let label = if self.running() { "Stop" } else { "Start" };
-                let btn = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
-                    .fill(if self.running() { ERR_RED } else { ACCENT })
-                    .min_size(Vec2::new(86.0, 28.0));
-                if ui.add(btn).on_hover_text("Start or stop sharing").clicked() {
-                    if self.running() {
-                        self.stop()
-                    } else {
-                        self.start()
-                    }
-                }
-                let apply = ui
-                    .add_enabled(self.dirty, egui::Button::new("Apply").min_size(Vec2::new(70.0, 28.0)))
-                    .on_hover_text("Save changes (and restart if running)");
-                if apply.clicked() {
-                    self.restart_if_running();
-                }
-            });
-        });
-        ui.add_space(6.0);
-    }
-
-    fn mode_groups(&mut self, ui: &mut egui::Ui) {
-        let running = self.running();
-        // Screen name row
-        ui.horizontal(|ui| {
-            ui.label("Screen name:");
-            let r = ui.add_enabled(
-                !running,
-                egui::TextEdit::singleline(&mut self.settings.screen_name).desired_width(250.0),
-            );
-            if r.changed() {
-                self.dirty = true;
-            }
-            if r.lost_focus() {
-                let old_in_layout = self.settings.layout.position_of(&self.settings.screen_name).is_some();
-                if !old_in_layout {
-                    // Keep the server's own screen in the layout under its new name.
-                    let me = self.settings.screen_name.trim().to_string();
-                    self.settings.screen_name = me.clone();
-                    if let Some(i) = self.settings.layout.cells.iter().position(|c| c.is_some()) {
-                        let _ = i;
-                    }
-                    if !self.settings.layout.contains(&me) {
-                        let center = GRID_ROWS / 2 * GRID_COLS + GRID_COLS / 2;
-                        if self.settings.layout.cells[center].is_none() {
-                            self.settings.layout.cells[center] = Some(me);
-                        } else if let Some(free) = self.settings.layout.cells.iter().position(|c| c.is_none()) {
-                            self.settings.layout.cells[free] = Some(me);
-                        }
-                    }
-                }
-            }
-            ui.label(RichText::new("how other computers see this one").weak().small());
-        });
-        ui.add_space(4.0);
-
-        let server_sel = self.settings.mode == Mode::Server;
-        group(ui, server_sel, |ui| {
-            if ui
-                .add_enabled(
-                    !running,
-                    egui::RadioButton::new(server_sel, RichText::new("Server (share this computer's mouse and keyboard)").strong()),
-                )
-                .clicked()
-            {
-                self.settings.mode = Mode::Server;
-                self.dirty = true;
-            }
-            ui.add_enabled_ui(server_sel, |ui| {
-                ui.indent("srv", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("This computer's IP addresses:");
-                        let a = if self.addresses.is_empty() { "none found".to_string() } else { self.addresses.join(", ") };
-                        ui.label(RichText::new(a).strong().color(ACCENT));
-                    });
-                    ui.horizontal(|ui| {
-                        layout_preview(ui, &self.settings.layout, &self.settings.screen_name, &self.shared.lock().peers);
-                        ui.vertical(|ui| {
-                            ui.label(format!(
-                                "{} screen{} in the layout",
-                                self.settings.layout.screen_count(),
-                                if self.settings.layout.screen_count() == 1 { "" } else { "s" }
-                            ));
-                            ui.label(RichText::new("Arrange screens to match where the computers sit on your desk.").weak().small());
-                            ui.add_space(2.0);
-                            if ui.button("Configure Server…").clicked() {
-                                self.open_server_dialog();
-                            }
-                        });
-                    });
-                });
-            });
-        });
-        ui.add_space(6.0);
-
-        let client_sel = self.settings.mode == Mode::Client;
-        group(ui, client_sel, |ui| {
-            if ui
-                .add_enabled(
-                    !running,
-                    egui::RadioButton::new(client_sel, RichText::new("Client (use another computer's mouse and keyboard)").strong()),
-                )
-                .clicked()
-            {
-                self.settings.mode = Mode::Client;
-                self.dirty = true;
-            }
-            ui.add_enabled_ui(client_sel && !running, |ui| {
-                ui.indent("cli", |ui| {
-                    if ui
-                        .checkbox(&mut self.settings.auto_config, "Auto config (find the server on this network)")
-                        .changed()
-                    {
-                        self.dirty = true;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Server IP:");
-                        let r = ui.add_enabled(
-                            !self.settings.auto_config,
-                            egui::TextEdit::singleline(&mut self.settings.server_address)
-                                .hint_text("e.g. 192.168.1.20")
-                                .desired_width(180.0),
-                        );
-                        if r.changed() {
-                            self.dirty = true;
-                        }
-                    });
-                });
-            });
-        });
-    }
-
-    fn files_group(&mut self, ui: &mut egui::Ui) {
-        let peers = self.shared.lock().peers.clone();
         if !peers.contains(&self.send_target) {
             self.send_target = peers.first().cloned().unwrap_or_default();
         }
-        let hovering_files = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        group(ui, true, |ui| {
+        group(ui, state == RunState::Connected, |ui| {
+            // Line 1: state, who this is, Start/Stop.
             ui.horizontal(|ui| {
-                ui.label(RichText::new("File transfer").strong());
+                let color = match state {
+                    RunState::Stopped => Color32::GRAY,
+                    RunState::Starting | RunState::Waiting => WARN_AMBER,
+                    RunState::Connected => OK_GREEN,
+                };
+                let (r, dot) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 5.0, color);
+                let tip = if state == RunState::Connected { format!("{text}\nEncrypted; only paired computers can connect.") } else { text.clone() };
+                dot.on_hover_text(tip);
+                let role = match self.settings.mode {
+                    Mode::Server => "Server",
+                    Mode::Client => "Client",
+                };
+                ui.label(RichText::new(format!("{role} · {}", self.settings.screen_name)).strong());
                 ui.with_layout(ULayout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Open received folder").clicked() {
-                        crate::files::open_in_file_manager(&self.settings.receive_folder);
+                    let label = if self.running() { "Stop" } else { "Start" };
+                    let btn = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
+                        .fill(if self.running() { ERR_RED } else { ACCENT })
+                        .min_size(Vec2::new(64.0, 24.0));
+                    if ui.add(btn).on_hover_text("Start or stop sharing").clicked() {
+                        if self.running() {
+                            self.stop()
+                        } else {
+                            self.start()
+                        }
                     }
-                    let has_finished = self.shared.lock().transfers.iter().any(|t| t.status != TransferStatus::Active);
-                    if ui.add_enabled(has_finished, egui::Button::new("Clear finished").small()).clicked() {
-                        self.shared.lock().transfers.retain(|t| t.status == TransferStatus::Active);
+                    if self.dirty
+                        && ui
+                            .add(egui::Button::new("Apply").min_size(Vec2::new(54.0, 24.0)))
+                            .on_hover_text("Save the changed setup (and restart if running)")
+                            .clicked()
+                    {
+                        self.restart_if_running();
                     }
                 });
             });
-            ui.add_space(2.0);
+
+            // Line 2: screens and who is connected, or why it isn't.
             ui.horizontal(|ui| {
-                ui.label("Send to:");
-                let can_send = !peers.is_empty();
-                ui.add_enabled_ui(can_send, |ui| {
+                if state != RunState::Stopped
+                    && self.settings.mode == Mode::Server
+                    && self.settings.layout.screen_count() > 1
+                {
+                    layout_preview_compact(ui, &self.settings.layout, &self.settings.screen_name, &peers);
+                }
+                let line = if state == RunState::Stopped || peers.is_empty() {
+                    text.clone()
+                } else if self.settings.mode == Mode::Server {
+                    let mut l = format!("{} connected", peers.join(", "));
+                    if let Some(a) = &active {
+                        l.push_str(&format!(" · mouse on {a}"));
+                    }
+                    l
+                } else {
+                    format!("Connected to {}", peers.join(", "))
+                };
+                ui.label(RichText::new(line).weak());
+            });
+
+            // Line 3, only with someone to send to: files.
+            if !peers.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label("Send to");
                     egui::ComboBox::from_id_salt("send_to")
-                        .width(170.0)
-                        .selected_text(if can_send { self.send_target.clone() } else { "no computer connected".into() })
+                        .width(96.0)
+                        .selected_text(self.send_target.clone())
                         .show_ui(ui, |ui| {
                             for p in &peers {
                                 ui.selectable_value(&mut self.send_target, p.clone(), p);
                             }
                         });
-                    if ui.button("Send files…").clicked() {
+                    if ui.button("Files…").on_hover_text("Or drop files anywhere on this window").clicked() {
                         self.pick(0);
                     }
-                    if ui.button("Send folder…").clicked() {
+                    if ui.button("Folder…").clicked() {
                         self.pick(1);
-                    }
-                });
-            });
-            ui.add_space(4.0);
-
-            // Drop zone
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
-            let p = ui.painter();
-            let fill = if hovering_files { ACCENT.gamma_multiply(0.15) } else { ui.visuals().faint_bg_color };
-            p.rect_filled(rect, 6.0, fill);
-            dashed_rect(p, rect.shrink(1.0), if hovering_files { ACCENT } else { ui.visuals().weak_text_color() });
-            let msg = if hovering_files {
-                "Let go to send"
-            } else if peers.is_empty() {
-                "Connect another computer, then drop files or folders here to send them"
-            } else {
-                "Drop files or folders here to send them"
-            };
-            p.text(rect.center(), Align2::CENTER_CENTER, msg, FontId::proportional(13.0), ui.visuals().text_color());
-
-            // Transfers
-            let transfers = self.shared.lock().transfers.clone();
-            if transfers.is_empty() {
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(format!("Received files are saved to {}", self.settings.receive_folder.display()))
-                        .weak()
-                        .small(),
-                );
-            } else {
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical().id_salt("transfers").max_height(150.0).show(ui, |ui| {
-                    for t in transfers.iter().rev() {
-                        ui.horizontal(|ui| {
-                            let (arrow, col) = match t.direction {
-                                Direction::Outgoing => ("↑", ACCENT),
-                                Direction::Incoming => ("↓", OK_GREEN),
-                            };
-                            ui.label(RichText::new(arrow).color(col).strong());
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    let name = if t.name.chars().count() > 46 {
-                                        format!("…{}", t.name.chars().rev().take(44).collect::<Vec<_>>().into_iter().rev().collect::<String>())
-                                    } else {
-                                        t.name.clone()
-                                    };
-                                    ui.label(RichText::new(name).strong());
-                                    let dir = match t.direction {
-                                        Direction::Outgoing => format!("to {}", t.peer),
-                                        Direction::Incoming => format!("from {}", t.peer),
-                                    };
-                                    ui.label(RichText::new(dir).weak().small());
-                                });
-                                let frac = if t.size == 0 {
-                                    if t.status == TransferStatus::Done { 1.0 } else { 0.0 }
-                                } else {
-                                    t.done as f32 / t.size as f32
-                                };
-                                let secs = t.started.elapsed().as_secs_f64().max(0.001);
-                                let detail = match t.status {
-                                    TransferStatus::Active if t.done > 0 => format!(
-                                        "{} of {} · {}/s",
-                                        human_size(t.done),
-                                        human_size(t.size),
-                                        human_size((t.done as f64 / secs) as u64)
-                                    ),
-                                    TransferStatus::Active => format!("{} · {}", human_size(t.size), t.detail),
-                                    _ => format!("{} · {}", human_size(t.size), t.detail),
-                                };
-                                let bar_col = match t.status {
-                                    TransferStatus::Done => OK_GREEN,
-                                    TransferStatus::Failed => ERR_RED,
-                                    TransferStatus::Cancelled => Color32::GRAY,
-                                    TransferStatus::Active => ACCENT,
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::ProgressBar::new(frac.clamp(0.0, 1.0))
-                                            .desired_width((ui.available_width() - 64.0).max(80.0))
-                                            .fill(bar_col)
-                                            .text(RichText::new(detail).small()),
-                                    );
-                                    match t.status {
-                                        TransferStatus::Active => {
-                                            if ui.small_button("Cancel").on_hover_text("Stop this transfer").clicked() {
-                                                self.shared.lock().cancel.insert(t.key);
-                                            }
-                                        }
-                                        TransferStatus::Done if t.saved_to.is_some() => {
-                                            if ui.small_button("Show").on_hover_text("Open the folder it was saved in").clicked() {
-                                                if let Some(dir) = t.saved_to.as_ref().and_then(|p| p.parent()) {
-                                                    crate::files::open_in_file_manager(dir);
-                                                }
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                });
-                            });
-                        });
-                        ui.add_space(2.0);
                     }
                 });
             }
         });
     }
 
-    fn log_group(&mut self, ui: &mut egui::Ui) {
-        group(ui, true, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Log").strong());
-                ui.with_layout(ULayout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("Clear").clicked() {
-                        self.shared.lock().log.clear();
+    /// Folded away: who this computer is and how it connects. Open by default until it runs.
+    fn setup_section(&mut self, ui: &mut egui::Ui) {
+        let running = self.running();
+        let header = match self.settings.mode {
+            Mode::Server => format!("Setup  ·  Server, {} screen{}", self.settings.layout.screen_count(), if self.settings.layout.screen_count() == 1 { "" } else { "s" }),
+            Mode::Client if self.settings.auto_config => "Setup  ·  Client, finds the server itself".to_string(),
+            Mode::Client => format!("Setup  ·  Client of {}", self.settings.server_address),
+        };
+        egui::CollapsingHeader::new(RichText::new(header).strong())
+            .id_salt("setup")
+            .default_open(!running)
+            .show(ui, |ui| {
+                if running {
+                    ui.label(RichText::new("Stop sharing to change the name or role.").small().weak());
+                }
+                egui::Grid::new("setup_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    let r = ui.add_enabled(!running, egui::TextEdit::singleline(&mut self.settings.screen_name).desired_width(200.0))
+                        .on_hover_text("How other computers see this one");
+                    if r.changed() {
+                        self.dirty = true;
                     }
-                    if ui.small_button("Copy").clicked() {
-                        let text: String = self
-                            .shared
-                            .lock()
-                            .log
-                            .iter()
-                            .map(|l| format!("[{}] {}\n", l.time, l.text))
-                            .collect();
-                        ui.ctx().copy_text(text);
+                    if r.lost_focus() {
+                        self.keep_self_in_layout();
+                    }
+                    ui.end_row();
+
+                    ui.label("Role");
+                    ui.add_enabled_ui(!running, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .radio(self.settings.mode == Mode::Server, "Server")
+                                .on_hover_text("Share this computer's mouse and keyboard")
+                                .clicked()
+                            {
+                                self.settings.mode = Mode::Server;
+                                self.dirty = true;
+                            }
+                            if ui
+                                .radio(self.settings.mode == Mode::Client, "Client")
+                                .on_hover_text("Use another computer's mouse and keyboard")
+                                .clicked()
+                            {
+                                self.settings.mode = Mode::Client;
+                                self.dirty = true;
+                            }
+                        });
+                    });
+                    ui.end_row();
+
+                    match self.settings.mode {
+                        Mode::Server => {
+                            ui.label("Address");
+                            let a = if self.addresses.is_empty() { "none found".to_string() } else { self.addresses.join(", ") };
+                            ui.label(RichText::new(a).color(ACCENT)).on_hover_text("Type this on a client if it doesn't find the server itself");
+                            ui.end_row();
+                            ui.label("Screens");
+                            ui.horizontal(|ui| {
+                                layout_preview_compact(ui, &self.settings.layout, &self.settings.screen_name, &self.shared.lock().peers);
+                                if ui.button("Arrange…").on_hover_text("Place the screens like the computers on your desk").clicked() {
+                                    self.open_server_dialog();
+                                }
+                            });
+                            ui.end_row();
+                        }
+                        Mode::Client => {
+                            ui.label("Server");
+                            ui.add_enabled_ui(!running, |ui| {
+                                ui.horizontal(|ui| {
+                                    if ui.checkbox(&mut self.settings.auto_config, "Find automatically").changed() {
+                                        self.dirty = true;
+                                    }
+                                    if !self.settings.auto_config {
+                                        let r = ui.add(
+                                            egui::TextEdit::singleline(&mut self.settings.server_address)
+                                                .hint_text("e.g. 192.168.1.20")
+                                                .desired_width(130.0),
+                                        );
+                                        if r.changed() {
+                                            self.dirty = true;
+                                        }
+                                    }
+                                });
+                            });
+                            ui.end_row();
+                        }
+                    }
+
+                    ui.label("Received");
+                    ui.horizontal(|ui| {
+                        let folder = self.settings.receive_folder.display().to_string();
+                        let short = match dirs::home_dir().map(|h| h.display().to_string()) {
+                            Some(h) if folder.starts_with(&h) => format!("~{}", &folder[h.len()..]),
+                            _ => folder.clone(),
+                        };
+                        ui.label(RichText::new(short).weak()).on_hover_text(folder);
+                        if ui.small_button("Open").clicked() {
+                            crate::files::open_in_file_manager(&self.settings.receive_folder);
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(2.0);
+                if ui.link("More settings…").clicked() {
+                    self.settings_dialog = Some(self.settings.clone());
+                }
+            });
+    }
+
+    /// After renaming this computer, make sure it still has a place in the screen layout.
+    fn keep_self_in_layout(&mut self) {
+        let me = self.settings.screen_name.trim().to_string();
+        self.settings.screen_name = me.clone();
+        if !self.settings.layout.contains(&me) {
+            let center = GRID_ROWS / 2 * GRID_COLS + GRID_COLS / 2;
+            if self.settings.layout.cells[center].is_none() {
+                self.settings.layout.cells[center] = Some(me);
+            } else if let Some(free) = self.settings.layout.cells.iter().position(|c| c.is_none()) {
+                self.settings.layout.cells[free] = Some(me);
+            }
+        }
+    }
+
+    /// Folded away, and only shown once something was sent or received.
+    fn transfers_section(&mut self, ui: &mut egui::Ui) {
+        let transfers = self.shared.lock().transfers.clone();
+        if transfers.is_empty() {
+            return;
+        }
+        let active: Vec<_> = transfers.iter().filter(|t| t.status == TransferStatus::Active).collect();
+        let header = if active.is_empty() {
+            format!("Transfers  ·  {} finished", transfers.len())
+        } else {
+            let (done, size) = active.iter().fold((0u64, 0u64), |(d, s), t| (d + t.done, s + t.size));
+            let pct = if size == 0 { 0 } else { done * 100 / size };
+            format!("Transfers  ·  {} in progress, {pct}%", active.len())
+        };
+        egui::CollapsingHeader::new(RichText::new(header).strong()).id_salt("transfers").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let has_finished = transfers.iter().any(|t| t.status != TransferStatus::Active);
+                if ui.add_enabled(has_finished, egui::Button::new("Clear finished").small()).clicked() {
+                    self.shared.lock().transfers.retain(|t| t.status == TransferStatus::Active);
+                }
+                if ui.small_button("Open received folder").clicked() {
+                    crate::files::open_in_file_manager(&self.settings.receive_folder);
+                }
+            });
+            egui::ScrollArea::vertical().id_salt("transfer_list").max_height(160.0).show(ui, |ui| {
+                for t in transfers.iter().rev() {
+                    self.transfer_row(ui, t);
+                }
+            });
+        });
+    }
+
+    fn transfer_row(&self, ui: &mut egui::Ui, t: &crate::shared::Transfer) {
+        ui.horizontal(|ui| {
+            let (arrow, col) = match t.direction {
+                Direction::Outgoing => ("↑", ACCENT),
+                Direction::Incoming => ("↓", OK_GREEN),
+            };
+            ui.label(RichText::new(arrow).color(col).strong());
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let name = if t.name.chars().count() > 36 {
+                        format!("…{}", t.name.chars().rev().take(34).collect::<Vec<_>>().into_iter().rev().collect::<String>())
+                    } else {
+                        t.name.clone()
+                    };
+                    ui.label(RichText::new(name).strong());
+                    let dir = match t.direction {
+                        Direction::Outgoing => format!("to {}", t.peer),
+                        Direction::Incoming => format!("from {}", t.peer),
+                    };
+                    ui.label(RichText::new(dir).weak().small());
+                });
+                let frac = if t.size == 0 {
+                    if t.status == TransferStatus::Done { 1.0 } else { 0.0 }
+                } else {
+                    t.done as f32 / t.size as f32
+                };
+                let secs = t.started.elapsed().as_secs_f64().max(0.001);
+                let detail = match t.status {
+                    TransferStatus::Active if t.done > 0 => format!(
+                        "{} of {} · {}/s",
+                        human_size(t.done),
+                        human_size(t.size),
+                        human_size((t.done as f64 / secs) as u64)
+                    ),
+                    _ => format!("{} · {}", human_size(t.size), t.detail),
+                };
+                let bar_col = match t.status {
+                    TransferStatus::Done => OK_GREEN,
+                    TransferStatus::Failed => ERR_RED,
+                    TransferStatus::Cancelled => Color32::GRAY,
+                    TransferStatus::Active => ACCENT,
+                };
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::ProgressBar::new(frac.clamp(0.0, 1.0))
+                            .desired_width((ui.available_width() - 64.0).max(80.0))
+                            .fill(bar_col)
+                            .text(RichText::new(detail).small()),
+                    );
+                    match t.status {
+                        TransferStatus::Active => {
+                            if ui.small_button("Cancel").on_hover_text("Stop this transfer").clicked() {
+                                self.shared.lock().cancel.insert(t.key);
+                            }
+                        }
+                        TransferStatus::Done if t.saved_to.is_some() => {
+                            if ui.small_button("Show").on_hover_text("Open the folder it was saved in").clicked() {
+                                if let Some(dir) = t.saved_to.as_ref().and_then(|p| p.parent()) {
+                                    crate::files::open_in_file_manager(dir);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 });
             });
-            let lines = self.shared.lock().log.clone();
+        });
+        ui.add_space(2.0);
+    }
+
+    /// Folded away; the header says when something went wrong.
+    fn log_section(&mut self, ui: &mut egui::Ui) {
+        let lines = self.shared.lock().log.clone();
+        let problems = lines.iter().filter(|l| l.level != Level::Info).count();
+        let mut header = RichText::new(if problems == 0 {
+            "Log".to_string()
+        } else {
+            format!("Log  ·  ⚠ {problems} warning{}", if problems == 1 { "" } else { "s" })
+        })
+        .strong();
+        if lines.iter().any(|l| l.level == Level::Error) {
+            header = header.color(ERR_RED);
+        } else if problems > 0 {
+            header = header.color(WARN_AMBER);
+        }
+        egui::CollapsingHeader::new(header).id_salt("log").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button("Copy").clicked() {
+                    let text: String = lines.iter().map(|l| format!("[{}] {}\n", l.time, l.text)).collect();
+                    ui.ctx().copy_text(text);
+                }
+                if ui.small_button("Clear").clicked() {
+                    self.shared.lock().log.clear();
+                }
+            });
             egui::Frame::new()
                 .fill(ui.visuals().extreme_bg_color)
                 .corner_radius(4)
@@ -738,10 +784,10 @@ impl App {
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     egui::ScrollArea::vertical()
-                        .id_salt("log")
+                        .id_salt("log_lines")
                         .stick_to_bottom(true)
-                        .auto_shrink([false, false])
-                        .max_height(ui.available_height().max(90.0))
+                        .auto_shrink([false, true])
+                        .max_height(170.0)
                         .show(ui, |ui| {
                             for l in lines.iter() {
                                 let col = match l.level {
@@ -749,11 +795,83 @@ impl App {
                                     Level::Warn => WARN_AMBER,
                                     Level::Error => ERR_RED,
                                 };
-                                ui.label(RichText::new(format!("[{}] {}", l.time, l.text)).monospace().size(12.0).color(col));
+                                ui.label(RichText::new(format!("[{}] {}", l.time, l.text)).monospace().size(11.5).color(col));
                             }
                         });
                 });
         });
+    }
+
+    /// Fit the window to what's shown, but only when that changes: a section opened or
+    /// closed, a computer connected, a dialog came or went. A size the person dragged the
+    /// window to is kept, and never fought while they drag.
+    fn fit_window(&mut self, ctx: &egui::Context, content_bottom: f32) {
+        let Some(cur) = ctx.input(|i| i.viewport().inner_rect).map(|r| r.size()) else { return };
+        let now = ctx.input(|i| i.time);
+        let any_dialog = self.server_dialog.is_some()
+            || self.settings_dialog.is_some()
+            || self.about_open
+            || !self.shared.lock().pairing.is_empty();
+        let dialog = ["server_cfg", "settings", "pairing", "about"]
+            .iter()
+            .filter_map(|n| ctx.memory(|m| m.area_rect(egui::Id::unique(*n))))
+            .filter(|_| any_dialog)
+            .map(|r| r.size())
+            .reduce(|a, b| a.max(b));
+
+        // A size change we didn't ask for is the person resizing: leave it alone.
+        let ours = self.fit.asked.is_some_and(|a| (a - cur).abs().max_elem() <= 1.5);
+        if (cur - self.fit.last_size).abs().max_elem() > 0.5 {
+            // The first size seen is the window opening, not a drag.
+            if !ours && self.fit.last_size != Vec2::ZERO {
+                self.fit.dragged_at = now;
+            }
+            self.fit.last_size = cur;
+        }
+        if ours {
+            self.fit.asked = None;
+        }
+        let content = content_bottom.ceil() + 8.0;
+        let dragging = now - self.fit.dragged_at < 0.5;
+        let content_changed = (content - self.fit.last_content).abs() > 1.0;
+        let dialog_changed = dialog.map(|d| d.round()) != self.fit.last_dialog;
+        if dragging {
+            // Text rewrapping while the width changes isn't something to react to.
+            self.fit.last_content = content;
+            if dialog_changed {
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            return;
+        }
+        if !content_changed && !dialog_changed {
+            return;
+        }
+        self.fit.last_content = content;
+        self.fit.last_dialog = dialog.map(|d| d.round());
+
+        let mut want = Vec2::new(cur.x, content);
+        match dialog {
+            Some(d) => {
+                if !self.grown_for_dialog {
+                    self.base_width = cur.x;
+                    self.grown_for_dialog = true;
+                }
+                want.x = want.x.max(d.x + 40.0);
+                want.y = want.y.max(d.y + 60.0);
+            }
+            None if self.grown_for_dialog => {
+                want.x = self.base_width;
+                self.grown_for_dialog = false;
+            }
+            None => {}
+        }
+        if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+            want = want.min(m - Vec2::splat(60.0));
+        }
+        if (want - cur).abs().max_elem() > 1.5 {
+            self.fit.asked = Some(want);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+        }
     }
 
     // ------------------------------------------------------------------ dialogs
@@ -1175,20 +1293,46 @@ impl eframe::App for App {
         }
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let mut content_bottom = 0.0;
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(4.0);
-            self.mode_groups(ui);
-            ui.add_space(6.0);
-            self.files_group(ui);
-            ui.add_space(6.0);
-            self.log_group(ui);
+            let top = ui.cursor().top();
+            // Scrolls if the window is made smaller than what's shown.
+            let content_height = egui::ScrollArea::vertical()
+                .id_salt("main_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let start = ui.cursor().top();
+                    ui.add_space(2.0);
+                    self.status_card(ui);
+                    ui.add_space(2.0);
+                    self.setup_section(ui);
+                    self.transfers_section(ui);
+                    self.log_section(ui);
+                    ui.cursor().top() - ui.spacing().item_spacing.y - start
+                })
+                .inner;
+            content_bottom = top + content_height;
+            // Files dragged over the window: show where they'll go.
+            let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+            if hovering {
+                let r = ui.max_rect();
+                let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+                p.rect_filled(r, 8.0, ui.visuals().panel_fill.gamma_multiply(0.92));
+                dashed_rect(&p, r.shrink(4.0), ACCENT);
+                let msg = if self.send_target.is_empty() {
+                    "Connect another computer first".to_string()
+                } else {
+                    format!("Drop to send to {}", self.send_target)
+                };
+                p.text(r.center(), Align2::CENTER_CENTER, msg, FontId::proportional(16.0), ACCENT);
+            }
         });
 
         self.server_dialog_ui(&ctx);
         self.settings_dialog_ui(&ctx);
         self.about_ui(&ctx);
         self.pairing_ui(&ctx);
+        self.fit_window(&ctx, content_bottom);
 
         // Keep progress bars moving.
         if self.shared.lock().transfers.iter().any(|t| t.status == TransferStatus::Active) {
@@ -1248,7 +1392,7 @@ fn group(ui: &mut egui::Ui, selected: bool, add: impl FnOnce(&mut egui::Ui)) {
         .fill(ui.visuals().panel_fill)
         .stroke(stroke)
         .corner_radius(8)
-        .inner_margin(Margin::same(10))
+        .inner_margin(Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add(ui)
@@ -1289,33 +1433,40 @@ pub fn draw_logo(p: &egui::Painter, r: Rect) {
     p.arrow(Pos2::new(r.min.x + w * 0.22, r.min.y + w * 0.38), Vec2::new(w * 0.5, w * 0.12), Stroke::new(w * 0.05, Color32::from_rgb(0x22, 0x22, 0x33)));
 }
 
-/// A small, non-interactive picture of the screen layout for the main window.
-fn layout_preview(ui: &mut egui::Ui, layout: &Layout, me: &str, peers: &[String]) {
-    let cell = Vec2::new(30.0, 20.0);
-    let size = Vec2::new(cell.x * GRID_COLS as f32 + 8.0, cell.y * GRID_ROWS as f32 + 8.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, 6.0, ui.visuals().extreme_bg_color);
-    for r in 0..GRID_ROWS {
-        for c in 0..GRID_COLS {
-            let min = rect.min + Vec2::new(4.0 + c as f32 * cell.x, 4.0 + r as f32 * cell.y);
-            let cr = Rect::from_min_size(min, cell).shrink(2.0);
-            if let Some(name) = layout.get(c, r) {
-                let is_me = name.eq_ignore_ascii_case(me);
-                let online = peers.iter().any(|p| p.eq_ignore_ascii_case(name));
-                let col = if is_me {
-                    ACCENT
-                } else if online {
-                    OK_GREEN
-                } else {
-                    Color32::from_gray(150)
-                };
-                p.rect_filled(cr, 3.0, col);
-            } else {
-                p.rect_stroke(cr, 3.0, Stroke::new(1.0, ui.visuals().weak_text_color().gamma_multiply(0.4)), StrokeKind::Inside);
-            }
-        }
+/// A small picture of just the used part of the screen layout. Blue: this computer, green:
+/// connected, grey: not connected. Hover for the names.
+fn layout_preview_compact(ui: &mut egui::Ui, layout: &Layout, me: &str, peers: &[String]) {
+    let used: Vec<(usize, usize, String)> = (0..GRID_ROWS)
+        .flat_map(|r| (0..GRID_COLS).map(move |c| (c, r)))
+        .filter_map(|(c, r)| layout.get(c, r).map(|n| (c, r, n.clone())))
+        .collect();
+    if used.is_empty() {
+        return;
     }
+    let (c0, c1) = (used.iter().map(|u| u.0).min().unwrap_or(0), used.iter().map(|u| u.0).max().unwrap_or(0));
+    let (r0, r1) = (used.iter().map(|u| u.1).min().unwrap_or(0), used.iter().map(|u| u.1).max().unwrap_or(0));
+    let cell = Vec2::new(20.0, 13.0);
+    let size = Vec2::new(cell.x * (c1 - c0 + 1) as f32 + 4.0, cell.y * (r1 - r0 + 1) as f32 + 4.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
+    let mut names = Vec::new();
+    for (c, r, name) in &used {
+        let min = rect.min + Vec2::new(2.0 + (c - c0) as f32 * cell.x, 2.0 + (r - r0) as f32 * cell.y);
+        let cr = Rect::from_min_size(min, cell).shrink(1.5);
+        let is_me = name.eq_ignore_ascii_case(me);
+        let online = peers.iter().any(|p| p.eq_ignore_ascii_case(name));
+        let col = if is_me {
+            ACCENT
+        } else if online {
+            OK_GREEN
+        } else {
+            Color32::from_gray(150)
+        };
+        p.rect_filled(cr, 3.0, col);
+        names.push(format!("{name}{}", if is_me { " (this computer)" } else if online { " (connected)" } else { "" }));
+    }
+    resp.on_hover_text(names.join("\n"));
 }
 
 fn screens_editor(ui: &mut egui::Ui, d: &mut ServerDialog, me: &str, peers: &[String]) {
