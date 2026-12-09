@@ -12,19 +12,9 @@ pub enum TrayCmd {
 /// 32x32 RGBA picture used for the tray icon.
 fn icon_rgba() -> (Vec<u8>, u32, u32) {
     let icon = crate::ui::app_icon();
-    // Scale the 64x64 window icon down to 32x32 by sampling.
-    let (w, h) = (32u32, 32u32);
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h {
-        for x in 0..w {
-            let sx = (x * icon.width / w) as usize;
-            let sy = (y * icon.height / h) as usize;
-            let si = (sy * icon.width as usize + sx) * 4;
-            let di = ((y * w + x) * 4) as usize;
-            out[di..di + 4].copy_from_slice(&icon.rgba[si..si + 4]);
-        }
-    }
-    (out, w, h)
+    let img = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba).expect("icon size matches its pixels");
+    let small = image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Lanczos3);
+    (small.into_raw(), 32, 32)
 }
 
 pub struct Tray {

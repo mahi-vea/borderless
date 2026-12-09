@@ -15,6 +15,18 @@ fn desktop_file() -> Option<std::path::PathBuf> {
     dirs::config_dir().map(|d| d.join("autostart").join("borderless.desktop"))
 }
 
+/// Ubuntu: put the app icon in the person's icon theme, so launchers with Icon=borderless
+/// (the app menu, the dock, the login entry) show it. Rewritten only when it has changed.
+#[cfg(target_os = "linux")]
+pub fn install_icon() {
+    let Some(dir) = dirs::data_dir().map(|d| d.join("icons/hicolor/256x256/apps")) else { return };
+    let path = dir.join("borderless.png");
+    if std::fs::read(&path).is_ok_and(|old| old == crate::ui::ICON_PNG) {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, crate::ui::ICON_PNG));
+}
+
 pub fn set_enabled(on: bool) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
@@ -22,7 +34,7 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
         if on {
             let exe = exe()?.replace('\\', "\\\\").replace('"', "\\\"");
             let text = format!(
-                "[Desktop Entry]\nType=Application\nName=Borderless\nComment=Share one mouse and keyboard between computers\n\
+                "[Desktop Entry]\nType=Application\nName=Borderless\nComment=Share one mouse and keyboard between computers\nIcon=borderless\n\
                  Exec=\"{exe}\" {BACKGROUND_ARG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=3\n"
             );
             if let Some(dir) = path.parent() {

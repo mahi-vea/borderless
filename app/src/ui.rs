@@ -1672,35 +1672,14 @@ fn apply_style(ctx: &egui::Context, dark: bool) {
     });
 }
 
+/// The app icon as a PNG (drawn by assets/make_icon.py).
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/borderless.png");
+
+/// The app icon at its full size, 256x256 RGBA.
 pub fn app_icon() -> egui::IconData {
-    // A simple drawn icon: two screens with an arrow, 64x64.
-    let n = 64usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    let mut put = |x: usize, y: usize, c: [u8; 4]| {
-        if x < n && y < n {
-            let i = (y * n + x) * 4;
-            rgba[i..i + 4].copy_from_slice(&c);
-        }
-    };
-    let blue = [0x2f, 0x6f, 0xd6, 255];
-    let green = [0x2e, 0x9e, 0x4f, 255];
-    let light = [0xf4, 0xf7, 0xff, 255];
-    for (ox, oy, col) in [(2usize, 10usize, blue), (30, 24, green)] {
-        for y in 0..24 {
-            for x in 0..32 {
-                let edge = x < 3 || y < 3 || x >= 29 || y >= 21;
-                put(ox + x, oy + y, if edge { col } else { light });
-            }
-        }
-        for y in 24..28 {
-            for x in 13..19 {
-                put(ox + x, oy + y, col);
-            }
-        }
-        for x in 8..24 {
-            put(ox + x, oy + 28, col);
-            put(ox + x, oy + 29, col);
-        }
-    }
-    egui::IconData { rgba, width: n as u32, height: n as u32 }
+    let img = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
+        .expect("built-in icon is a valid PNG")
+        .into_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData { rgba: img.into_raw(), width, height }
 }

@@ -139,6 +139,9 @@ fn main() -> eframe::Result {
     }
 
     #[cfg(target_os = "linux")]
+    autostart::install_icon();
+
+    #[cfg(target_os = "linux")]
     window_via_xwayland();
 
     // Linux: started in the background, run with no window at all until one is wanted.
