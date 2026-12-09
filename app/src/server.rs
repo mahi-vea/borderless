@@ -413,6 +413,7 @@ impl Core {
                 self.shared.info(format!("\"{}\" connected securely from {} (screen {}×{})", name, ip, screen.w, screen.h));
                 self.clients.push(Client { id, name, conn, screen });
                 self.publish_peers();
+                self.update_edges();
             }
             Err(e) => self.shared.error(format!("Connection setup failed: {e}")),
         }
@@ -429,6 +430,20 @@ impl Core {
             self.shared.set_active_screen(Some(self.settings.screen_name.clone()));
         }
         self.publish_peers();
+        self.update_edges();
+    }
+
+    /// Tell the capture which screen edges lead to a connected computer.
+    fn update_edges(&mut self) {
+        let sides: Vec<Side> = [Side::Left, Side::Right, Side::Top, Side::Bottom]
+            .into_iter()
+            .filter(|s| {
+                self.layout
+                    .neighbor(&self.settings.screen_name, *s)
+                    .is_some_and(|n| self.client_by_name(&n).is_some())
+            })
+            .collect();
+        self.capture.set_edges(&sides);
     }
 
     fn on_msg(&mut self, id: u64, msg: Msg) {
@@ -456,6 +471,8 @@ impl Core {
     }
 
     fn on_input(&mut self, ev: InputEvent) {
+        // The screen size can change (and on Wayland is only known once the desktop answers).
+        self.local = self.capture.screen();
         match ev {
             InputEvent::LocalPos(x, y) => self.on_local_pos(x, y),
             InputEvent::RelMove(dx, dy) => self.on_rel_move(dx, dy),
@@ -468,6 +485,15 @@ impl Core {
                     self.shared.warn("Couldn't take over the mouse and keyboard (another program is holding them, e.g. an open menu). Try again.");
                 }
             }
+            InputEvent::Returned => {
+                if let Some(id) = self.active.take() {
+                    if let Some(c) = self.client(id) {
+                        c.conn.send(Msg::Leave);
+                    }
+                    self.shared.set_active_screen(Some(self.settings.screen_name.clone()));
+                }
+            }
+            InputEvent::Unavailable(why) => self.shared.error(why),
             InputEvent::Button(b, down) => self.forward(Msg::MouseButton { button: b, down }),
             InputEvent::Wheel(dx, dy) => self.forward(Msg::Wheel { dx, dy }),
             InputEvent::Key(keysym, down) => self.forward(Msg::Key { keysym, down }),

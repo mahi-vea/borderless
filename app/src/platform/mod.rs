@@ -1,17 +1,24 @@
 //! Reading the local mouse/keyboard (server) and playing remote input back (client).
 
+use crate::config::Side;
 use crate::proto::ScreenRect;
 
 #[cfg(test)]
 pub mod mock;
 #[cfg(target_os = "linux")]
 #[cfg_attr(test, allow(dead_code))]
+mod wayland;
+#[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(dead_code))]
 mod x11;
+#[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(dead_code))]
+mod xkb;
 #[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))]
 mod windows;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum InputEvent {
     /// Where the local pointer is (only while the mouse is on this computer).
     LocalPos(i32, i32),
@@ -23,6 +30,12 @@ pub enum InputEvent {
     /// The keyboard/mouse couldn't be taken over (another program holds them).
     #[allow(dead_code)]
     GrabFailed,
+    /// The desktop took the mouse and keyboard back by itself (e.g. the screen locked).
+    #[allow(dead_code)]
+    Returned,
+    /// Watching the mouse and keyboard stopped working; the text says why.
+    #[allow(dead_code)]
+    Unavailable(String),
 }
 
 pub type EventSink = Box<dyn Fn(InputEvent) + Send + 'static>;
@@ -33,6 +46,9 @@ pub trait Capture: Send {
     fn enter_remote(&mut self);
     /// Give the mouse and keyboard back and put the pointer at (x, y).
     fn leave_remote(&mut self, x: i32, y: i32);
+    /// The screen edges that currently lead to another computer. Only some systems need this
+    /// (Wayland, where the desktop must be told which edges to watch).
+    fn set_edges(&mut self, _sides: &[Side]) {}
     fn stop(&mut self);
 }
 
@@ -53,7 +69,11 @@ pub fn start_capture(sink: EventSink) -> Result<Box<dyn Capture>, String> {
     }
     #[cfg(all(not(test), target_os = "linux"))]
     {
-        x11::start_capture(sink)
+        if linux_uses_wayland() {
+            wayland::start_capture(sink)
+        } else {
+            x11::start_capture(sink)
+        }
     }
     #[cfg(all(not(test), windows))]
     {
@@ -73,7 +93,11 @@ pub fn new_injector() -> Result<Box<dyn Injector>, String> {
     }
     #[cfg(all(not(test), target_os = "linux"))]
     {
-        x11::new_injector()
+        if linux_uses_wayland() {
+            wayland::new_injector()
+        } else {
+            x11::new_injector()
+        }
     }
     #[cfg(all(not(test), windows))]
     {
@@ -85,17 +109,24 @@ pub fn new_injector() -> Result<Box<dyn Injector>, String> {
     }
 }
 
-/// Explain why sharing may not work on this desktop (e.g. a Wayland session on Linux).
+/// Whether to use the Wayland backend. `BORDERLESS_INPUT=x11` or `=wayland` overrides the guess.
+#[cfg(target_os = "linux")]
+pub fn linux_uses_wayland() -> bool {
+    match std::env::var("BORDERLESS_INPUT").as_deref() {
+        Ok("x11") => return false,
+        Ok("wayland") => return true,
+        _ => {}
+    }
+    let session_wayland = std::env::var("XDG_SESSION_TYPE").map(|v| v == "wayland").unwrap_or(false);
+    session_wayland || (std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_none())
+}
+
+/// Explain why sharing may not work on this desktop.
 pub fn environment_warning() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        let wayland = std::env::var("XDG_SESSION_TYPE").map(|v| v == "wayland").unwrap_or(false);
-        if wayland {
-            return Some(
-                "This desktop is running Wayland. Mouse and keyboard sharing needs an Xorg session: \
-                 log out, click the gear icon on the login screen and pick \"Ubuntu on Xorg\"."
-                    .into(),
-            );
+        if linux_uses_wayland() {
+            return None;
         }
         if std::env::var_os("DISPLAY").is_none() {
             return Some("No X display found, so the mouse and keyboard can't be shared.".into());

@@ -43,8 +43,13 @@ Security
 Good to know
   * The app uses network port 24820 (not 24800), so it can run next to Barrier.
     If you change the port, change it on every computer.
-  * Ubuntu: mouse sharing needs the "Ubuntu on Xorg" session (pick it with the gear
-    icon on the login screen). Wayland sessions block apps from moving the mouse.
+  * Ubuntu: works in both the normal (Wayland) session and "Ubuntu on Xorg".
+    On Wayland it needs GNOME 46 or newer (Ubuntu 24.04+) or KDE Plasma 6.1+, and it
+    uses the desktop's own permission prompts:
+      - As a client, Ubuntu asks once to allow remote control. The answer is remembered.
+      - As a server, the desktop may ask to allow input capture when you press Start.
+    The mouse only crosses to another computer at an edge where one is placed and
+    connected. To force the old X11 method, start it with BORDERLESS_INPUT=x11.
   * Windows: allow the app when the firewall asks, the first time you press Start.
     Windows does not let it control windows that run "as administrator" unless
     Borderless itself is started as administrator.

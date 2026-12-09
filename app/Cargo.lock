@@ -120,6 +120,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ashpd"
+version = "0.13.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb8421aaa9644a5faf26735f258b669b15f063313ef8f8e2bdb28912a1a6f111"
+dependencies = [
+ "enumflags2",
+ "futures-util",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_repr",
+ "zbus",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -421,22 +435,30 @@ name = "borderless"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "ashpd 0.13.13",
+ "async-channel",
+ "async-io",
  "dirs 6.0.0",
  "eframe",
+ "futures-util",
  "hostname",
  "if-addrs",
  "image",
  "ksni",
+ "pollster",
  "postcard",
  "rcgen",
+ "reis",
  "rfd",
  "ring",
+ "rustix 1.1.6",
  "rustls",
  "serde",
  "serde_json",
  "tray-icon",
  "windows-sys 0.59.0",
  "x11rb",
+ "xkbcommon-dl",
 ]
 
 [[package]]
@@ -3152,6 +3174,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reis"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b967ec6489a42067a20724f11987bb96178ea796873cbe1afd25fb93ee6f85f"
+dependencies = [
+ "enumflags2",
+ "log",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3163,7 +3196,7 @@ version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef2bee61e6cffa4635c72d7d81a84294e28f0930db0ddcb0f66d10244674ebed"
 dependencies = [
- "ashpd",
+ "ashpd 0.11.1",
  "block2 0.6.2",
  "dispatch2",
  "js-sys",

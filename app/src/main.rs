@@ -41,17 +41,85 @@ fn main() -> eframe::Result {
                     Ok(mut i) => println!("control: ok, screen {:?}", i.screen()),
                     Err(e) => println!("control: unavailable: {e}"),
                 }
-                match platform::start_capture(Box::new(|_| {})) {
+                match platform::start_capture(Box::new(|ev| match ev {
+                    platform::InputEvent::Unavailable(why) => println!("watch: failed: {why}"),
+                    platform::InputEvent::LocalPos(..) => {}
+                    other => println!("watch: event {other:?}"),
+                })) {
                     Ok(mut c) => {
+                        // On Wayland the desktop answers asynchronously (and may ask permission).
+                        std::thread::sleep(std::time::Duration::from_millis(3000));
                         println!("watch: ok, screen {:?}", c.screen());
-                        std::thread::sleep(std::time::Duration::from_millis(200));
                         c.stop();
+                        std::thread::sleep(std::time::Duration::from_millis(300));
                     }
                     Err(e) => println!("watch: unavailable: {e}"),
                 }
                 if let Some(w) = platform::environment_warning() {
                     println!("note: {w}");
                 }
+                return Ok(());
+            }
+            "--test-capture" => {
+                // Interactive check: push the pointer against the right screen edge; input is
+                // borrowed for 3 seconds (move, click, type), then handed back.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let tx = std::sync::Mutex::new(tx);
+                let mut c = match platform::start_capture(Box::new(move |ev| {
+                    let _ = tx.lock().map(|t| t.send(ev));
+                })) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        println!("watch: unavailable: {e}");
+                        return Ok(());
+                    }
+                };
+                if std::env::var_os("BORDERLESS_TEST_CYCLE").is_some() {
+                    // Exercise changing the edges after capture is already on.
+                    c.set_edges(&[config::Side::Left]);
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                }
+                c.set_edges(&[config::Side::Right]);
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                println!("screen {:?}. Push the pointer against the RIGHT edge within 20 s...", c.screen());
+                let start = std::time::Instant::now();
+                let mut entered: Option<std::time::Instant> = None;
+                let (mut dx, mut dy) = (0, 0);
+                while start.elapsed() < std::time::Duration::from_secs(20) {
+                    let Ok(ev) = rx.recv_timeout(std::time::Duration::from_millis(50)) else {
+                        if entered.is_some_and(|t| t.elapsed() > std::time::Duration::from_secs(3)) {
+                            break;
+                        }
+                        continue;
+                    };
+                    match ev {
+                        platform::InputEvent::LocalPos(x, y) if entered.is_none() => {
+                            println!("edge hit at ({x}, {y}): input borrowed for 3 s - move, click, type");
+                            c.enter_remote();
+                            entered = Some(std::time::Instant::now());
+                        }
+                        platform::InputEvent::RelMove(a, b) => {
+                            dx += a;
+                            dy += b;
+                        }
+                        platform::InputEvent::Unavailable(why) => {
+                            println!("failed: {why}");
+                            break;
+                        }
+                        platform::InputEvent::LocalPos(..) => {}
+                        other => println!("  {other:?}"),
+                    }
+                }
+                if entered.is_some() {
+                    let r = c.screen();
+                    c.leave_remote(r.right() - 100, r.center().1);
+                    println!("pointer moved by ({dx}, {dy}) while borrowed; handed back");
+                } else {
+                    println!("no edge hit");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                c.stop();
+                std::thread::sleep(std::time::Duration::from_millis(300));
                 return Ok(());
             }
             a if a == autostart::BACKGROUND_ARG => background = true,

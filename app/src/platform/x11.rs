@@ -16,13 +16,19 @@ use x11rb::{CURRENT_TIME, NONE};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-struct Keymap {
+/// Keycode <-> keysym table. Keycodes are X/XKB keycodes (Linux evdev code + 8).
+pub(super) struct Keymap {
     min: u8,
     per: usize,
     syms: Vec<u32>,
 }
 
 impl Keymap {
+    /// `syms` holds `per` keysyms for each keycode from `min` upwards.
+    pub(super) fn from_table(min: u8, per: usize, syms: Vec<u32>) -> Self {
+        Self { min, per, syms }
+    }
+
     fn load(conn: &RustConnection) -> Res<Self> {
         let setup = conn.setup();
         let (min, max) = (setup.min_keycode, setup.max_keycode);
@@ -30,7 +36,7 @@ impl Keymap {
         Ok(Self { min, per: r.keysyms_per_keycode as usize, syms: r.keysyms })
     }
 
-    fn keysym(&self, code: u8) -> u32 {
+    pub(super) fn keysym(&self, code: u8) -> u32 {
         if code < self.min || self.per == 0 {
             return 0;
         }
@@ -43,7 +49,7 @@ impl Keymap {
         }
     }
 
-    fn keycode(&self, ks: u32) -> Option<u8> {
+    pub(super) fn keycode(&self, ks: u32) -> Option<u8> {
         if self.per == 0 {
             return None;
         }
@@ -62,6 +68,18 @@ impl Keymap {
 fn root_rect(conn: &RustConnection, screen_num: usize) -> (u32, ScreenRect) {
     let s = &conn.setup().roots[screen_num];
     (s.root, ScreenRect { x: 0, y: 0, w: s.width_in_pixels as i32, h: s.height_in_pixels as i32 })
+}
+
+/// The X display's keyboard layout (under Wayland this is Xwayland, which mirrors the desktop's).
+pub(super) fn display_keymap() -> Option<Keymap> {
+    let (conn, _) = x11rb::connect(None).ok()?;
+    Keymap::load(&conn).ok()
+}
+
+/// Size of the X display's screen, if there is one.
+pub(super) fn display_rect() -> Option<ScreenRect> {
+    let (conn, sn) = x11rb::connect(None).ok()?;
+    Some(root_rect(&conn, sn).1)
 }
 
 // ---------------------------------------------------------------- capture
