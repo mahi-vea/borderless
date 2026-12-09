@@ -55,6 +55,9 @@ pub trait Capture: Send {
 pub trait Injector: Send {
     fn screen(&mut self) -> ScreenRect;
     fn mouse_move(&mut self, x: i32, y: i32);
+    /// Move the pointer by (dx, dy) as a real mouse would, so edge gestures (pressure to reveal
+    /// a dock, hot corners) see it. Used only while pinned against a screen edge.
+    fn mouse_push(&mut self, _dx: i32, _dy: i32) {}
     fn button(&mut self, button: u8, down: bool);
     fn wheel(&mut self, dx: i32, dy: i32);
     fn key(&mut self, keysym: u32, down: bool);

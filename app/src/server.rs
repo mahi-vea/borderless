@@ -32,6 +32,7 @@ struct Pending {
     writer: SecureWriter,
     name: String,
     screen: ScreenRect,
+    version: u32,
     ip: String,
     since: Instant,
 }
@@ -43,6 +44,8 @@ struct Client {
     name: String,
     conn: Conn,
     screen: ScreenRect,
+    /// Protocol version the client speaks.
+    version: u32,
 }
 
 pub fn start(
@@ -296,7 +299,7 @@ impl Core {
             let _ = write_msg(w, &Msg::Reject { reason });
             close_tcp(s);
         };
-        if version != proto::PROTOCOL_VERSION {
+        if !(proto::MIN_PROTOCOL_VERSION..=proto::PROTOCOL_VERSION).contains(&version) {
             self.shared.warn(format!("\"{}\" ({}) runs a different version and can't connect", name, ip));
             reject(&mut writer, &secure, "Different version of the app; please update both computers.".into());
             return;
@@ -312,7 +315,7 @@ impl Core {
         }
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         if self.settings.trusts_client(&secure.peer_fingerprint).is_some() {
-            self.accept(id, secure, writer, name, screen, ip);
+            self.accept(id, secure, writer, name, screen, version, ip);
             return;
         }
         // Not paired yet: the person has to approve it here, after comparing codes.
@@ -336,7 +339,7 @@ impl Core {
             code,
             fingerprint: secure.peer_fingerprint.clone(),
         });
-        self.pending.push(Pending { id, secure, writer, name, screen, ip, since: Instant::now() });
+        self.pending.push(Pending { id, secure, writer, name, screen, version, ip, since: Instant::now() });
     }
 
     fn on_pair_decision(&mut self, id: u64, allow: bool) {
@@ -349,7 +352,7 @@ impl Core {
             self.settings.trusted_clients.push(peer.clone());
             self.shared.push_update(Update::TrustClient(peer));
             self.shared.info(format!("Paired with \"{}\"", p.name));
-            self.accept(p.id, p.secure, p.writer, p.name, p.screen, p.ip);
+            self.accept(p.id, p.secure, p.writer, p.name, p.screen, p.version, p.ip);
         } else {
             self.shared.warn(format!("Declined \"{}\" ({})", p.name, p.ip));
             let _ = write_msg(&mut p.writer, &Msg::Reject { reason: "The server's owner declined this computer.".into() });
@@ -371,7 +374,17 @@ impl Core {
     }
 
     /// Let a trusted computer in.
-    fn accept(&mut self, id: u64, secure: Secure, mut writer: SecureWriter, name: String, screen: ScreenRect, ip: String) {
+    #[allow(clippy::too_many_arguments)]
+    fn accept(
+        &mut self,
+        id: u64,
+        secure: Secure,
+        mut writer: SecureWriter,
+        name: String,
+        screen: ScreenRect,
+        version: u32,
+        ip: String,
+    ) {
         if !self.layout.contains(&name) {
             if self.layout.auto_place(&name, &self.settings.screen_name) {
                 self.shared.info(format!("\"{}\" was added next to this computer. Use Configure Server to move it.", name));
@@ -411,7 +424,7 @@ impl Core {
         match conn {
             Ok(conn) => {
                 self.shared.info(format!("\"{}\" connected securely from {} (screen {}×{})", name, ip, screen.w, screen.h));
-                self.clients.push(Client { id, name, conn, screen });
+                self.clients.push(Client { id, name, conn, screen, version });
                 self.publish_peers();
                 self.update_edges();
             }
@@ -564,8 +577,8 @@ impl Core {
 
     fn on_rel_move(&mut self, dx: i32, dy: i32) {
         let Some(id) = self.active else { return };
-        let Some(c) = self.client(id).map(|c| (c.screen, c.conn.clone(), c.name.clone())) else { return };
-        let (cr, conn, cname) = c;
+        let Some(c) = self.client(id).map(|c| (c.screen, c.conn.clone(), c.name.clone(), c.version)) else { return };
+        let (cr, conn, cname, cversion) = c;
         let (nx, ny) = (self.pos.0 + dx, self.pos.1 + dy);
         let side = if nx < cr.x {
             Some(Side::Left)
@@ -604,6 +617,12 @@ impl Core {
         if p != self.pos {
             self.pos = p;
             conn.send(Msg::MouseMove { x: p.0, y: p.1 });
+        }
+        // Pushed past an edge that leads nowhere: pass the push on, so the client's desktop can
+        // react to it (an auto-hiding dock or panel only appears when pushed against).
+        let push = (nx - p.0, ny - p.1);
+        if push != (0, 0) && cversion >= 3 {
+            conn.send(Msg::MousePush { dx: push.0, dy: push.1 });
         }
     }
 }
@@ -727,6 +746,14 @@ mod tests {
         wait_for("button", || log_has("button 1 true"));
         wait_for("wheel", || log_has("wheel 0 120"));
         wait_for("relative move", || log_has("move 101 410"));
+
+        // Pushing past the bottom edge (nothing below): pinned to the edge, and the extra push
+        // is passed on as relative movement.
+        mock::emit(InputEvent::RelMove(0, 400));
+        wait_for("pinned to bottom edge", || log_has("move 101 719"));
+        wait_for("push passed on", || log_has("push 0 91"));
+        mock::emit(InputEvent::RelMove(0, -309));
+        wait_for("back up", || log_has("move 101 410"));
 
         // Moving back off the client's left edge returns to the server's right side.
         mock::emit(InputEvent::RelMove(-500, 0));

@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
+/// Oldest version still accepted. Version 2 lacks `MousePush`, which is never sent to it.
+pub const MIN_PROTOCOL_VERSION: u32 = 2;
 /// Kept away from 24800, which the original sharing tools use, so both can run side by side.
 pub const DEFAULT_PORT: u16 = 24820;
 pub const DISCOVERY_PORT: u16 = 24821;
@@ -60,6 +62,10 @@ pub enum Msg {
     FileCancel { id: u64 },
     Ping,
     Pong,
+    /// (Version 3+, keep new messages at the end.) The pointer is pinned against an edge with no
+    /// computer beyond it and is pushed further by (dx, dy). Played back as relative movement so
+    /// the desktop's edge gestures work, e.g. an auto-hiding dock that needs a push to appear.
+    MousePush { dx: i32, dy: i32 },
 }
 
 pub fn write_msg<W: Write>(w: &mut W, msg: &Msg) -> std::io::Result<()> {

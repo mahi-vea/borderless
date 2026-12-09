@@ -375,6 +375,7 @@ fn run(settings: Settings, shared: Shared, stop: Arc<AtomicBool>, tx: Sender<Ev>
                             inj.release_all();
                         }
                         Msg::MouseMove { x, y } => inj.mouse_move(x, y),
+                        Msg::MousePush { dx, dy } => inj.mouse_push(dx, dy),
                         Msg::MouseButton { button, down } => inj.button(button, down),
                         Msg::Wheel { dx, dy } => inj.wheel(dx, dy),
                         Msg::Key { keysym, down } => inj.key(keysym, down),

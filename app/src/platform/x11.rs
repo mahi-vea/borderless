@@ -326,6 +326,13 @@ impl Injector for X11Injector {
         self.flush();
     }
 
+    fn mouse_push(&mut self, dx: i32, dy: i32) {
+        // XTEST motion with detail 1 is relative, so pointer barriers (dock reveal) apply.
+        let clamp = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+        self.fake(xproto::MOTION_NOTIFY_EVENT, 1, clamp(dx), clamp(dy));
+        self.flush();
+    }
+
     fn button(&mut self, button: u8, down: bool) {
         if down {
             if !self.held_buttons.contains(&button) {

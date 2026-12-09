@@ -39,6 +39,9 @@ impl Injector for MockInjector {
     fn mouse_move(&mut self, x: i32, y: i32) {
         log(format!("move {x} {y}"));
     }
+    fn mouse_push(&mut self, dx: i32, dy: i32) {
+        log(format!("push {dx} {dy}"));
+    }
     fn button(&mut self, b: u8, down: bool) {
         log(format!("button {b} {down}"));
     }

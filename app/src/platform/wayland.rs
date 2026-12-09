@@ -895,6 +895,15 @@ impl Injector for WaylandInjector {
         });
     }
 
+    fn mouse_push(&mut self, dx: i32, dy: i32) {
+        // The relative virtual mouse, so the desktop sees a real push against the edge.
+        self.send(DeviceCapability::Pointer, |d| {
+            if let Some(p) = d.interface::<ei::Pointer>() {
+                p.motion_relative(dx as f32, dy as f32);
+            }
+        });
+    }
+
     fn button(&mut self, button: u8, down: bool) {
         let Some(code) = evdev_button(button) else { return };
         if down {
