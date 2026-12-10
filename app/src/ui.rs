@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+static UPDATE_RESULT: std::sync::LazyLock<Mutex<Option<UpdateState>>> =
+    std::sync::LazyLock::new(|| Mutex::new(None));
+
 const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xd6);
 const OK_GREEN: Color32 = Color32::from_rgb(0x2e, 0x9e, 0x4f);
 const WARN_AMBER: Color32 = Color32::from_rgb(0xd0, 0x8a, 0x10);
@@ -170,6 +173,15 @@ impl Background {
     }
 }
 
+enum UpdateState {
+    NotChecked,
+    Checking,
+    UpToDate,
+    Available(crate::updater::Release),
+    Downloading,
+    Done(Result<(), String>),
+}
+
 pub struct App {
     settings: Settings,
     shared: Shared,
@@ -186,6 +198,7 @@ pub struct App {
     server_dialog: Option<ServerDialog>,
     settings_dialog: Option<Settings>,
     about_open: bool,
+    update_state: UpdateState,
     picked: Arc<Mutex<Option<Picked>>>,
     picking: Arc<AtomicBool>,
     addresses: Vec<String>,
@@ -259,6 +272,7 @@ impl App {
             server_dialog: None,
             settings_dialog: None,
             about_open: false,
+            update_state: UpdateState::NotChecked,
             picked: Arc::new(Mutex::new(None)),
             picking: Arc::new(AtomicBool::new(false)),
             addresses: crate::net::local_addresses(),
@@ -1184,10 +1198,52 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
+    fn check_for_updates(&mut self, ctx: &egui::Context) {
+        if !matches!(self.update_state, UpdateState::NotChecked) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let state = match crate::updater::check() {
+                    Ok(Some(release)) => UpdateState::Available(release),
+                    Ok(None) => UpdateState::UpToDate,
+                    Err(_) => UpdateState::UpToDate,
+                };
+                UPDATE_RESULT.lock().map(|mut r| *r = Some(state)).ok();
+                ctx.request_repaint();
+            })
+            .ok();
+    }
+
+    fn poll_update_result(&mut self) {
+        if let Ok(mut r) = UPDATE_RESULT.lock() {
+            if let Some(state) = r.take() {
+                self.update_state = state;
+            }
+        }
+    }
+
+    fn do_update(&mut self, ctx: &egui::Context, release: crate::updater::Release) {
+        self.update_state = UpdateState::Downloading;
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("update-download".into())
+            .spawn(move || {
+                let result = crate::updater::download_and_replace(&release);
+                UPDATE_RESULT.lock().map(|mut r| *r = Some(UpdateState::Done(result))).ok();
+                ctx.request_repaint();
+            })
+            .ok();
+    }
+
     fn about_ui(&mut self, ctx: &egui::Context) {
         if !self.about_open {
             return;
         }
+        self.poll_update_result();
         let r = egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.vertical_centered(|ui| {
@@ -1198,7 +1254,42 @@ impl App {
                 ui.add_space(6.0);
                 ui.label("Use one mouse and keyboard across several computers. Move the pointer off the edge of one screen and it appears on the next. Copied text and files travel too.");
                 ui.add_space(6.0);
-                ui.label(RichText::new("Works on Windows and Ubuntu (Xorg session).").weak().small());
+                ui.label(RichText::new("Works on Windows and Ubuntu (X11 and Wayland).").weak().small());
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                match &self.update_state {
+                    UpdateState::NotChecked | UpdateState::Checking => {
+                        ui.label(RichText::new("Checking for updates...").weak());
+                    }
+                    UpdateState::UpToDate => {
+                        ui.label(RichText::new("You're on the latest version.").color(OK_GREEN));
+                    }
+                    UpdateState::Available(release) => {
+                        ui.label(RichText::new(format!("Version {} is available!", release.version)).strong().color(ACCENT));
+                        if release.asset_url.is_some() {
+                            // Clone release before the closure borrows self.
+                            let release_clone = release.clone();
+                            if ui.button(RichText::new("Update now").strong().color(Color32::WHITE))
+                                .on_hover_text("Download and replace the running binary")
+                                .clicked()
+                            {
+                                self.do_update(ctx, release_clone);
+                            }
+                        } else {
+                            ui.label(RichText::new("No binary for this platform. Download from the releases page.").weak());
+                        }
+                    }
+                    UpdateState::Downloading => {
+                        ui.label(RichText::new("Downloading update...").weak());
+                    }
+                    UpdateState::Done(Ok(())) => {
+                        ui.label(RichText::new("Updated! Restart Borderless to use the new version.").strong().color(OK_GREEN));
+                    }
+                    UpdateState::Done(Err(e)) => {
+                        ui.label(RichText::new(format!("Update failed: {e}")).color(ERR_RED));
+                    }
+                }
                 ui.add_space(8.0);
                 if ui.button("Close").clicked() {
                     self.about_open = false;
@@ -1216,6 +1307,10 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Changes the running service asked us to keep.
         apply_updates(&mut self.settings, &self.shared);
+
+        // Check for updates in the background (once per session).
+        self.check_for_updates(ctx);
+        self.poll_update_result();
 
         // Started hidden (Windows): the toolkit shows new windows after their first frame.
         if self.hidden && ctx.cumulative_frame_nr() < 5 {

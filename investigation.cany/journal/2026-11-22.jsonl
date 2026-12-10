@@ -1,5 +1,0 @@
-{"caller":"ui","duration_ms":0,"kind":"tool_call","ok":true,"params":{},"time":"2026-11-22T13:30:10Z","tool":"project_pins_list","ts":1795354210}
-{"caller":"ui","duration_ms":0,"kind":"tool_call","ok":true,"params":{},"time":"2026-11-22T13:30:12Z","tool":"project_pins_list","ts":1795354212}
-{"caller":"ui","duration_ms":0,"kind":"tool_call","ok":true,"params":{},"time":"2026-11-22T13:31:32Z","tool":"project_pins_list","ts":1795354292}
-{"caller":"ui","duration_ms":0,"kind":"tool_call","ok":true,"params":{},"time":"2026-11-22T13:31:39Z","tool":"project_pins_list","ts":1795354299}
-{"caller":"ui","duration_ms":0,"kind":"tool_call","ok":true,"params":{},"time":"2026-11-22T13:35:05Z","tool":"project_pins_list","ts":1795354505}

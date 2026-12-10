@@ -16,6 +16,7 @@ mod service;
 mod shared;
 mod tray;
 mod ui;
+mod updater;
 
 use eframe::egui;
 
@@ -199,7 +200,9 @@ fn window_via_xwayland() {
         return;
     }
     if std::env::var_os("DISPLAY").is_some() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        // Single-threaded here: nothing else is reading the environment yet.
-        std::env::remove_var("WAYLAND_DISPLAY");
+        // SAFETY: called from main() before any threads are spawned, so no concurrent readers.
+        // `remove_var` is deprecated since Rust 1.81 because it is unsound in multi-threaded
+        // programs; the single-threaded precondition here makes it safe.
+        unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
     }
 }
